@@ -1,16 +1,21 @@
+use crate::camera::ExtractedCamera;
 use crate::renderer::WgpuWrapper;
+use crate::view::ExtractedView;
 use crate::{
     render_resource::{SurfaceTexture, TextureView},
     renderer::{RenderAdapter, RenderDevice, RenderInstance},
     Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
 };
 use bevy_app::{App, Plugin};
+use bevy_camera::NormalizedRenderTarget;
 use bevy_ecs::{entity::EntityHashMap, prelude::*};
 use bevy_log::{debug, info, warn};
+use bevy_math::UVec2;
 use bevy_platform::collections::HashSet;
 use bevy_utils::default;
 use bevy_window::{
-    CompositeAlphaMode, PresentMode, PrimaryWindow, RawHandleWrapper, Window, WindowClosing,
+    CompositeAlphaMode, PresentMode, PrimaryWindow, RawHandleWrapper, SharedWindowDimensions,
+    Window, WindowClosing,
 };
 use core::{
     num::NonZero,
@@ -30,8 +35,12 @@ impl Plugin for WindowRenderPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(ScreenshotPlugin);
 
+        let shared_dims = SharedWindowDimensions::default();
+        app.insert_resource(shared_dims.clone());
+
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app
+                .insert_resource(shared_dims)
                 .init_resource::<ExtractedWindows>()
                 .init_resource::<WindowSurfaces>()
                 .add_systems(ExtractSchedule, extract_windows)
@@ -243,8 +252,45 @@ pub fn prepare_windows(
     mut window_surfaces: ResMut<WindowSurfaces>,
     render_device: Res<RenderDevice>,
     sorted_cameras: Res<crate::camera::SortedCameras>,
+    shared_dims: Res<SharedWindowDimensions>,
+    mut cameras: Query<(&mut ExtractedCamera, &mut ExtractedView)>,
     #[cfg(target_os = "linux")] render_instance: Res<RenderInstance>,
 ) {
+    // Apply latest window dimensions from shared state, bypassing pipelined extract lag.
+    for window in windows.windows.values_mut() {
+        if let Some((w, h)) = shared_dims.get(&window.entity) {
+            if w != window.physical_width || h != window.physical_height {
+                let new_size = UVec2::new(w, h);
+
+                for (mut cam, mut view) in cameras.iter_mut() {
+                    let targets_this_window = matches!(
+                        &cam.target,
+                        Some(NormalizedRenderTarget::Window(win_ref)) if win_ref.entity() == window.entity
+                    );
+                    if targets_this_window && cam.viewport.is_none() {
+                        let old_w = view.viewport.z as f32;
+                        let old_h = view.viewport.w as f32;
+
+                        cam.physical_viewport_size = Some(new_size);
+                        cam.physical_target_size = Some(new_size);
+                        view.viewport.z = w;
+                        view.viewport.w = h;
+
+                        // Scale projection to match the new viewport proportions.
+                        if old_w > 0.0 && old_h > 0.0 {
+                            view.clip_from_view.col_mut(0)[0] *= old_w / w as f32;
+                            view.clip_from_view.col_mut(1)[1] *= old_h / h as f32;
+                        }
+                    }
+                }
+
+                window.physical_width = w;
+                window.physical_height = h;
+                window.size_changed = true;
+            }
+        }
+    }
+
     for window in windows.windows.values_mut() {
         // Skip acquiring a swap-chain texture for windows that no camera
         // targets. This avoids a wasted clear pass in
@@ -254,7 +300,7 @@ pub fn prepare_windows(
         let is_camera_target = sorted_cameras.0.iter().any(|c| {
             matches!(
                 &c.target,
-                Some(bevy_camera::NormalizedRenderTarget::Window(w)) if w.entity() == window.entity
+                Some(NormalizedRenderTarget::Window(w)) if w.entity() == window.entity
             )
         });
         if !is_camera_target && !window.needs_initial_present {

@@ -215,6 +215,12 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
         )]
         let mut manual_run_redraw_requested = false;
 
+        let shared_dims = self
+            .app
+            .world()
+            .get_resource::<bevy_window::SharedWindowDimensions>()
+            .cloned();
+
         WINIT_WINDOWS.with_borrow(|winit_windows| {
             ACCESS_KIT_ADAPTERS.with_borrow_mut(|access_kit_adapters| {
                 let (
@@ -256,6 +262,9 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
                 match event {
                     WindowEvent::Resized(size) => {
                         react_to_resize(window, &mut win, size, &mut window_resized);
+                        if let Some(ref dims) = shared_dims {
+                            dims.set(window, size.width.max(1), size.height.max(1));
+                        }
                     }
                     WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                         react_to_scale_factor_change(

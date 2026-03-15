@@ -46,7 +46,27 @@ pub mod prelude {
 
 use alloc::sync::Arc;
 use bevy_app::prelude::*;
+use bevy_ecs::{entity::EntityHashMap, prelude::*};
 use bevy_platform::sync::Mutex;
+
+/// Thread-safe shared window dimensions, updated by the event handler and read by the
+/// render thread to bypass the 1-frame pipelined rendering extract lag.
+#[derive(Resource, Clone, Default)]
+pub struct SharedWindowDimensions {
+    inner: Arc<Mutex<EntityHashMap<(u32, u32)>>>,
+}
+
+impl SharedWindowDimensions {
+    /// Update the dimensions for a window entity.
+    pub fn set(&self, entity: Entity, width: u32, height: u32) {
+        self.inner.lock().unwrap().insert(entity, (width, height));
+    }
+
+    /// Get the latest dimensions for a window entity.
+    pub fn get(&self, entity: &Entity) -> Option<(u32, u32)> {
+        self.inner.lock().unwrap().get(entity).copied()
+    }
+}
 
 impl Default for WindowPlugin {
     fn default() -> Self {
